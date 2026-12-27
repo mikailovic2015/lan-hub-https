@@ -1,0 +1,6 @@
+<resources>
+    <dimen name="hub_text">20sp</dimen>
+    <dimen name="hub_title">36sp</dimen>
+    <dimen name="hub_button_height">64dp</dimen>
+    <dimen name="hub_page_padding">40dp</dimen>
+</resources>

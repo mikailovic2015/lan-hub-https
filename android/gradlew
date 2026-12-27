@@ -1,0 +1,18 @@
+#!/usr/bin/env sh
+set -eu
+APP_HOME=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+GRADLE_VERSION=8.9
+GRADLE_USER_HOME=${GRADLE_USER_HOME:-${HOME}/.gradle}
+GRADLE_HOME="$GRADLE_USER_HOME/wrapper/dists/gradle-${GRADLE_VERSION}-bin/lanhub/gradle-${GRADLE_VERSION}"
+if [ ! -x "$GRADLE_HOME/bin/gradle" ]; then
+  command -v curl >/dev/null 2>&1 || { echo "curl is required to install Gradle $GRADLE_VERSION" >&2; exit 1; }
+  command -v unzip >/dev/null 2>&1 || { echo "unzip is required to install Gradle $GRADLE_VERSION" >&2; exit 1; }
+  mkdir -p "$(dirname "$GRADLE_HOME")"
+  tmp_dir=$(mktemp -d)
+  trap 'rm -rf "$tmp_dir"' EXIT HUP INT TERM
+  curl --fail --location --retry 3 "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o "$tmp_dir/gradle.zip"
+  unzip -q "$tmp_dir/gradle.zip" -d "$tmp_dir"
+  rm -rf "$GRADLE_HOME"
+  mv "$tmp_dir/gradle-${GRADLE_VERSION}" "$GRADLE_HOME"
+fi
+exec "$GRADLE_HOME/bin/gradle" -p "$APP_HOME" "$@"
