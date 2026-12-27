@@ -25,6 +25,7 @@ jobs:
         run: cd android && ./gradlew :app:assembleDebug :app:assembleRelease
       - name: Publish APK artifacts
         uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: lan-hub-apks
           path: |
