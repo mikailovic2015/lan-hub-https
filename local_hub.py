@@ -665,9 +665,6 @@ async function pollSignals() {
 }
 
 function renderSystemEvent(evt){const box=$("msgs");if(!box||!evt||typeof evt.text!=="string")return;const node=document.createElement("div");node.className="msg system";node.textContent=evt.text;box.appendChild(node)} async function initNewDeviceFlow(){try{const response=await fetch("/api/state",{cache:"no-store"});if(!response.ok)return;const state=await response.json();if(state.device?.is_new!==true)return;const hubTab=$("tab-btn-hub")||$("tab-hub")||document.querySelector('[data-tab="hub"]');if(hubTab&&typeof hubTab.click==="function")hubTab.click();const log=$("chatLog")||$("chat-log")||$("msgs");if(log)log.scrollTop=log.scrollHeight;const welcome=$("welcome-overlay")||$("welcome-screen");if(welcome)welcome.hidden=true;await pollState();const currentLog=$("chatLog")||$("chat-log")||$("msgs");for(const evt of(Array.isArray(state.systemEvents)?state.systemEvents:[]))renderSystemEvent(evt);if(currentLog)currentLog.scrollTop=currentLog.scrollHeight}catch(error){console.warn("New device flow unavailable",error)}} initNewDeviceFlow().finally(()=>{pollState();setInterval(pollState,2000);setInterval(pollSignals,1000)});
-
-
-
 </script>
 </body>
 </html>
@@ -699,46 +696,6 @@ class HubHandler(http.server.BaseHTTPRequestHandler):
                 msgs = list(MESSAGES[-300:])
             self._send_state_response(clean_dir, entries, msgs, qs)
             return
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
         if path == "/api/signal":
             room = (qs.get("room", ["lan-room"])[0] or "lan-room")[:64]
             after = int((qs.get("after", ["0"])[0] or "0"))
