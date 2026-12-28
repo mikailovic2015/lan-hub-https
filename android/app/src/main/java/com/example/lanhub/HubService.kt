@@ -328,7 +328,8 @@ private class HubHttpServer(context: HubService) : NanoHTTPD("0.0.0.0", 8080) {
     private fun postMessage(session: IHTTPSession): Response {
         val data = jsonBody(session)
         val content = data.optString("text").trim()
-        if (content.isNotEmpty()) synchronized(lock) { messages.add(JSONObject().put("author", data.optString("author", "Гость").trim().take(24).ifEmpty { "Гость" })
+        if (content.isEmpty()) return json(Response.Status.BAD_REQUEST, JSONObject().put("ok", false))
+        synchronized(lock) { messages.add(JSONObject().put("author", data.optString("author", "Гость").trim().take(24).ifEmpty { "Гость" })
             .put("text", content.take(2000)).put("time", clock.format(Date()))); trimMessages() }
         return json(Response.Status.OK, JSONObject().put("ok", true))
     }

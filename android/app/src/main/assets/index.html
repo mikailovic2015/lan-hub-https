@@ -333,14 +333,28 @@ if ($("msg-form")) {
     e.preventDefault();
     const text = ($("msg-text").value || "").trim();
     if (!text) return;
-    await fetch("/api/msg", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ author: ((senderEl && senderEl.value) || "Гость").trim().slice(0, 24), text })
-    });
-    $("msg-text").value = "";
-    lastMsgSig = "";
-    pollState();
+    const input = $("msg-text");
+    const submit = e.submitter || $("msg-form").querySelector('[type="submit"]');
+    if (submit) submit.disabled = true;
+    if ($("chat-status")) $("chat-status").textContent = "Отправка...";
+    try {
+      const response = await fetch("/api/msg", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ author: ((senderEl && senderEl.value) || "Гость").trim().slice(0, 24), text })
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const result = await response.json();
+      if (result.ok !== true) throw new Error("Сервер не принял сообщение");
+      input.value = "";
+      lastMsgSig = "";
+      await pollState();
+      if ($("chat-status")) $("chat-status").textContent = "";
+    } catch (err) {
+      if ($("chat-status")) $("chat-status").textContent = `Не отправлено: ${err.message || err}`;
+    } finally {
+      if (submit) submit.disabled = false;
+    }
   });
 }
 

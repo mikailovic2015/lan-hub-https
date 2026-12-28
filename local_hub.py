@@ -422,14 +422,28 @@ if ($("msg-form")) {
     e.preventDefault();
     const text = ($("msg-text").value || "").trim();
     if (!text) return;
-    await fetch("/api/msg", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ author: ((senderEl && senderEl.value) || "Гость").trim().slice(0, 24), text })
-    });
-    $("msg-text").value = "";
-    lastMsgSig = "";
-    pollState();
+    const input = $("msg-text");
+    const submit = e.submitter || $("msg-form").querySelector('[type="submit"]');
+    if (submit) submit.disabled = true;
+    if ($("chat-status")) $("chat-status").textContent = "Отправка...";
+    try {
+      const response = await fetch("/api/msg", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ author: ((senderEl && senderEl.value) || "Гость").trim().slice(0, 24), text })
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const result = await response.json();
+      if (result.ok !== true) throw new Error("Сервер не принял сообщение");
+      input.value = "";
+      lastMsgSig = "";
+      await pollState();
+      if ($("chat-status")) $("chat-status").textContent = "";
+    } catch (err) {
+      if ($("chat-status")) $("chat-status").textContent = `Не отправлено: ${err.message || err}`;
+    } finally {
+      if (submit) submit.disabled = false;
+    }
   });
 }
 
@@ -744,12 +758,14 @@ class HubHandler(http.server.BaseHTTPRequestHandler):
                 self._send_bytes(400, "application/json; charset=utf-8", b'{"ok":false}')
                 return
             text = str(data.get("text", "")).strip()
+            if not text:
+                self._send_bytes(400, "application/json; charset=utf-8", b'{"ok":false}')
+                return
             author = str(data.get("author", "Гость")).strip()[:24] or "Гость"
-            if text:
-                with LOCK:
-                    MESSAGES.append({"author": author, "text": text[:2000], "time": time.strftime("%H:%M:%S")})
-                    if len(MESSAGES) > 300:
-                        del MESSAGES[:-300]
+            with LOCK:
+                MESSAGES.append({"author": author, "text": text[:2000], "time": time.strftime("%H:%M:%S")})
+                if len(MESSAGES) > 300:
+                    del MESSAGES[:-300]
             self._send_bytes(200, "application/json; charset=utf-8", b'{"ok":true}')
             return
         if path == "/api/signal":
