@@ -159,7 +159,7 @@ class HubService : Service() {
                 if (e?.peerHost != "127.0.0.1") throw java.security.cert.CertificateException("loopback only")
             }
         }
-        SSLContext.getInstance("TLS").apply { init(null, arrayOf<TrustManager>(trust), SecureRandom()) }
+        return SSLContext.getInstance("TLS").apply { init(null, arrayOf<TrustManager>(trust), SecureRandom()) }
     }
 
     private fun localIpv4(): String? = try {
@@ -291,7 +291,7 @@ private class HubHttpServer(context: HubService) : NanoHTTPD(8080) {
             .put("device", JSONObject().put("is_new", isNew).put("id", deviceId)).put("systemEvents", event)
         val r = json(Response.Status.OK, response)
         if (cookie) r.addHeader("Set-Cookie", "device_id=$deviceId; Path=/; SameSite=Lax; Max-Age=31536000")
-        r
+        return r
     }
 
     private data class DeviceResult(val id: String, val fresh: Boolean, val events: JSONArray, val setCookie: Boolean)
@@ -386,7 +386,14 @@ private class HubHttpServer(context: HubService) : NanoHTTPD(8080) {
             else -> emptySet()
         }
         if (ext !in allowed) { source.delete(); return json(Response.Status.BAD_REQUEST, JSONObject().put("ok", false).put("error", if (voice) "invalid audio type" else "invalid media kind")) }
-        if (source.length() <= 0L || source.length() > MAX_UPLOAD) { source.delete(); return newFixedLengthResponse("413 Payload Too Large", "application/json; charset=utf-8", "{\"ok\":false}") }
+        if (source.length() <= 0L || source.length() > MAX_UPLOAD) {
+            source.delete()
+            val tooLarge = object : Response.IStatus {
+                override fun getRequestStatus() = 413
+                override fun getDescription() = "Payload Too Large"
+            }
+            return newFixedLengthResponse(tooLarge, "application/json; charset=utf-8", "{\"ok\":false}")
+        }
         val folder = when (kind) { "image", "video" -> "ChatMedia"; else -> "Voice" }
         val destination = File(root, "Download/$folder").apply { mkdirs() }
         val name = "${kind}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(10)}.$ext"

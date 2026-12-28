@@ -208,7 +208,10 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) { }
     }
     private fun card() = MaterialCardView(this).apply {
-        radius = dp(22).toFloat(); cardBackgroundColor = Color.rgb(17, 29, 42); strokeColor = Color.rgb(40, 59, 75); strokeWidth = dp(1)
+        radius = dp(22).toFloat()
+        setCardBackgroundColor(android.content.res.ColorStateList.valueOf(Color.rgb(17, 29, 42)))
+        setStrokeColor(android.content.res.ColorStateList.valueOf(Color.rgb(40, 59, 75)))
+        strokeWidth = dp(1)
         cardElevation = dp(2).toFloat()
     }
     private fun button(textValue: String, action: () -> Unit): Button = Button(this).apply {
