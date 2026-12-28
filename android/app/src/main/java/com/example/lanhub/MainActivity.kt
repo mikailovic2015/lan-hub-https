@@ -14,12 +14,15 @@ import android.webkit.WebChromeClient
 import android.webkit.PermissionRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient.FileChooserParams
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
@@ -33,6 +36,13 @@ class MainActivity : AppCompatActivity() {
     private var loaded = false
     private val pendingWebPermissions = mutableListOf<PermissionRequest>()
     private var runtimePermissionDialogActive = false
+    private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
+    private val mediaPicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val callback = fileChooserCallback
+        fileChooserCallback = null
+        val uris = if (result.resultCode == RESULT_OK) FileChooserParams.parseResult(result.resultCode, result.data) else null
+        callback?.onReceiveValue(uris)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -70,6 +80,18 @@ class MainActivity : AppCompatActivity() {
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
             webChromeClient = object : WebChromeClient() {
+                override fun onShowFileChooser(view: WebView?, callback: ValueCallback<Array<Uri>>?, params: FileChooserParams?): Boolean {
+                    fileChooserCallback?.onReceiveValue(null)
+                    fileChooserCallback = callback
+                    val accepted = params?.acceptTypes.orEmpty().flatMap { it.split(",") }.map { it.trim() }.filter { it.isNotEmpty() }
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = if (accepted.size == 1) accepted[0] else "*/*"
+                        if (accepted.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, accepted.toTypedArray())
+                    }
+                    return try { mediaPicker.launch(intent); true } catch (_: Exception) { fileChooserCallback = null; callback?.onReceiveValue(null); false }
+                }
+
                 override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
                     android.util.Log.w("LANHub-WebView", "${message.messageLevel()}: ${message.message()} (${message.sourceId()}:${message.lineNumber()})")
                     return true
@@ -77,6 +99,7 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onPermissionRequest(request: PermissionRequest) {
                     runOnUiThread {
+                        android.util.Log.i("LANHub-WebView", "media permission origin=${request.origin} resources=${request.resources.joinToString()}")
                         if (!isTrustedOrigin(request)) {
                             request.deny()
                             return@runOnUiThread
@@ -249,6 +272,8 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         pendingWebPermissions.forEach { it.deny() }
         pendingWebPermissions.clear()
+        fileChooserCallback?.onReceiveValue(null)
+        fileChooserCallback = null
         webView.destroy()
         super.onDestroy()
     }
