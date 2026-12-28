@@ -326,12 +326,17 @@ private class HubHttpServer(context: HubService) : NanoHTTPD("0.0.0.0", 8080) {
     }
 
     private fun postMessage(session: IHTTPSession): Response {
-        val data = jsonBody(session)
-        val content = data.optString("text").trim()
-        if (content.isEmpty()) return json(Response.Status.BAD_REQUEST, JSONObject().put("ok", false))
-        synchronized(lock) { messages.add(JSONObject().put("author", data.optString("author", "Гость").trim().take(24).ifEmpty { "Гость" })
-            .put("text", content.take(2000)).put("time", clock.format(Date()))); trimMessages() }
-        return json(Response.Status.OK, JSONObject().put("ok", true))
+        return try {
+            val data = jsonBody(session)
+            val content = data.optString("text", "").trim()
+            if (content.isEmpty()) return json(Response.Status.BAD_REQUEST, JSONObject().put("ok", false).put("error", "text required"))
+            val author = data.optString("author", "Гость").trim().take(24).ifEmpty { "Гость" }
+            val message = JSONObject().put("author", author).put("text", content.take(2000)).put("time", clock.format(Date()))
+            synchronized(lock) { messages.add(message); trimMessages() }
+            json(Response.Status.OK, JSONObject().put("ok", true))
+        } catch (e: Exception) {
+            json(Response.Status.BAD_REQUEST, JSONObject().put("ok", false).put("error", e.message ?: "invalid message"))
+        }
     }
 
     private fun postSignal(session: IHTTPSession): Response {
@@ -429,7 +434,11 @@ private class HubHttpServer(context: HubService) : NanoHTTPD("0.0.0.0", 8080) {
     private fun jsonBody(session: IHTTPSession): JSONObject {
         val parsed = parse(session)
         val path = parsed["postData"] ?: return JSONObject()
-        return try { JSONObject(File(path).readText()) } finally { File(path).delete() }
+        val body = File(path)
+        return try {
+            val raw = body.readText(Charsets.UTF_8).trim()
+            if (raw.isEmpty()) JSONObject() else JSONObject(raw)
+        } finally { body.delete() }
     }
     private fun resolve(rel: String): File? = try {
         val clean = rel.trimStart('/').replace('\\', '/')

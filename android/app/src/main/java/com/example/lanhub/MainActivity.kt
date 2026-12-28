@@ -11,6 +11,7 @@ import android.view.View
 import android.view.WindowManager
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
+import android.webkit.PermissionRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
@@ -30,6 +31,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var stateText: TextView
     private lateinit var retryButton: Button
     private var loaded = false
+    private val pendingWebPermissions = mutableListOf<PermissionRequest>()
+    private var runtimePermissionDialogActive = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,8 +40,15 @@ class MainActivity : AppCompatActivity() {
         window.statusBarColor = Color.rgb(8, 15, 24)
         window.navigationBarColor = Color.rgb(8, 15, 24)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        val permissionsToRequest = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+            .filter { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+            .toMutableList()
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 10)
+            permissionsToRequest.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (permissionsToRequest.isNotEmpty()) {
+            runtimePermissionDialogActive = true
+            ActivityCompat.requestPermissions(this, permissionsToRequest.toTypedArray(), WEB_MEDIA_PERMISSION_CODE)
         }
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_FULLSCREEN
@@ -59,7 +69,32 @@ class MainActivity : AppCompatActivity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
-            webChromeClient = WebChromeClient()
+            webChromeClient = object : WebChromeClient() {
+                override fun onPermissionRequest(request: PermissionRequest) {
+                    runOnUiThread {
+                        if (!isTrustedOrigin(request)) {
+                            request.deny()
+                            return@runOnUiThread
+                        }
+                        val requested = request.resources.filter {
+                            it == PermissionRequest.RESOURCE_AUDIO_CAPTURE || it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
+                        }
+                        if (requested.isEmpty()) {
+                            request.deny()
+                            return@runOnUiThread
+                        }
+                        if (hasAndroidPermissions(requested)) request.grant(requested.toTypedArray())
+                        else {
+                            pendingWebPermissions.add(request)
+                            requestMissingMediaPermissions()
+                        }
+                    }
+                }
+
+                override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                    pendingWebPermissions.remove(request)
+                }
+            }
             webViewClient = object : WebViewClient() {
                 override fun onReceivedError(view: WebView?, request: android.webkit.WebResourceRequest?, error: android.webkit.WebResourceError?) {
                     if (request?.isForMainFrame == true) showError(error?.description?.toString())
@@ -148,6 +183,57 @@ class MainActivity : AppCompatActivity() {
 
     private fun startHub() = ContextCompat.startForegroundService(this, Intent(this, HubService::class.java).setAction("com.example.lanhub.START"))
 
+    private fun isTrustedOrigin(request: PermissionRequest): Boolean {
+        val host = request.origin.host ?: return false
+        return request.origin.scheme == "https" && (host == LOOPBACK || host == localIpv4())
+    }
+
+    private fun hasAndroidPermissions(resources: List<String>): Boolean = resources.all { resource ->
+        val permission = when (resource) {
+            PermissionRequest.RESOURCE_AUDIO_CAPTURE -> Manifest.permission.RECORD_AUDIO
+            PermissionRequest.RESOURCE_VIDEO_CAPTURE -> Manifest.permission.CAMERA
+            else -> return@all false
+        }
+        checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestMissingMediaPermissions() {
+        if (runtimePermissionDialogActive || pendingWebPermissions.isEmpty()) return
+        val required = pendingWebPermissions.flatMap { it.resources.toList() }.mapNotNull {
+            when (it) {
+                PermissionRequest.RESOURCE_AUDIO_CAPTURE -> Manifest.permission.RECORD_AUDIO
+                PermissionRequest.RESOURCE_VIDEO_CAPTURE -> Manifest.permission.CAMERA
+                else -> null
+            }
+        }.distinct().filter { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+        if (required.isEmpty()) {
+            resolveWebPermissionRequests()
+            return
+        }
+        runtimePermissionDialogActive = true
+        ActivityCompat.requestPermissions(this, required.toTypedArray(), WEB_MEDIA_PERMISSION_CODE)
+    }
+
+    private fun resolveWebPermissionRequests() {
+        val requests = pendingWebPermissions.toList()
+        pendingWebPermissions.clear()
+        requests.forEach { request ->
+            val resources = request.resources.filter {
+                it == PermissionRequest.RESOURCE_AUDIO_CAPTURE || it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
+            }
+            if (isTrustedOrigin(request) && resources.isNotEmpty() && hasAndroidPermissions(resources)) request.grant(resources.toTypedArray())
+            else request.deny()
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == WEB_MEDIA_PERMISSION_CODE) {
+            runtimePermissionDialogActive = false
+            resolveWebPermissionRequests()
+        }
+    }
+
     private fun localIpv4(): String? = try {
         NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
             .filterIsInstance<Inet4Address>().firstOrNull { !it.isLoopbackAddress && it.isSiteLocalAddress }?.hostAddress
@@ -156,9 +242,14 @@ class MainActivity : AppCompatActivity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        pendingWebPermissions.forEach { it.deny() }
+        pendingWebPermissions.clear()
         webView.destroy()
         super.onDestroy()
     }
 
-    companion object { private const val LOOPBACK = "127.0.0.1" }
+    companion object {
+        private const val LOOPBACK = "127.0.0.1"
+        private const val WEB_MEDIA_PERMISSION_CODE = 11
+    }
 }
