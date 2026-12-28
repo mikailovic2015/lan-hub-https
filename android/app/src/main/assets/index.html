@@ -356,7 +356,7 @@ if ($("msg-form")) {
     try {
       const response = await fetch("/api/msg", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json; charset=utf-8" },
         body: JSON.stringify({ author: ((senderEl && senderEl.value) || "Гость").trim().slice(0, 24), text })
       });
       const responseText = await response.text();
@@ -406,12 +406,14 @@ async function requestMediaWithAudioFallback(constraints, label) {
   const first = { ...constraints, audio: constraints.audio ? true : constraints.audio };
   try { return await navigator.mediaDevices.getUserMedia(first); }
   catch (err) {
+    console.error(`${label}: getUserMedia failed`, { name: err && err.name, message: err && err.message });
     if (err && err.name === "NotReadableError" && constraints.audio) {
       try {
         const devices = await navigator.mediaDevices.enumerateDevices();
         console.warn(`${label}: audio source unavailable; inputs:`, devices.filter((d) => d.kind === "audioinput").map((d) => ({ deviceId: d.deviceId, label: d.label })));
       } catch (deviceError) { console.warn(`${label}: could not enumerate audio inputs`, deviceError); }
-      return navigator.mediaDevices.getUserMedia({ ...constraints, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+      try { return await navigator.mediaDevices.getUserMedia({ ...constraints, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
+      catch (retryError) { console.error(`${label}: fallback getUserMedia failed`, { name: retryError && retryError.name, message: retryError && retryError.message }); throw retryError; }
     }
     throw err;
   }
@@ -514,7 +516,7 @@ function playRemoteOutput() {
 async function sendSig(payload) {
   await fetch("/api/signal", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json; charset=utf-8" },
     body: JSON.stringify({ room: (($("room-inp") && $("room-inp").value) || "lan-room").trim(), from: clientId, mode: callMode, payload })
   });
 }

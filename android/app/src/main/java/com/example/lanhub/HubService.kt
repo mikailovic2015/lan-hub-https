@@ -470,7 +470,7 @@ private class HubHttpServer(context: HubService) : NanoHTTPD("0.0.0.0", 8080) {
         else -> "application/octet-stream"
     }
     private fun json(status: Response.Status, value: Any) = text(status, "application/json; charset=utf-8", value.toString())
-    private fun text(status: Response.Status, type: String, value: String): Response = newFixedLengthResponse(status, type, value).apply { addHeader("Cache-Control", "no-store") }
+    private fun text(status: Response.Status, type: String, value: String): Response = newFixedLengthResponse(status, type, value.toByteArray(Charsets.UTF_8)).apply { addHeader("Cache-Control", "no-store") }
     companion object { private const val MAX_UPLOAD = 1024L * 1024 * 1024 }
 }
 
