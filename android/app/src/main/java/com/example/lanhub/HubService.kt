@@ -26,7 +26,6 @@ import org.bouncycastle.asn1.x509.GeneralNames
 import org.bouncycastle.asn1.x509.Extension
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
-import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import org.json.JSONArray
 import org.json.JSONObject
@@ -41,7 +40,7 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.security.KeyPairGenerator
 import java.security.SecureRandom
-import java.security.Security
+import java.security.Signature
 import java.security.cert.X509Certificate
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -106,6 +105,9 @@ class HubService : Service() {
                     val instance = HubHttpServer(this@HubService)
                     instance.makeSecure(tls.serverSocketFactory, null)
                     instance.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+                    check(instance.isAlive && instance.listeningPort == 8080) {
+                        "HTTPS-сервер не привязался к 0.0.0.0:8080"
+                    }
                     server = instance
                 }
                 probeUntilReady()
@@ -224,7 +226,6 @@ private class CertificateStore(private val service: HubService) {
     } catch (_: Exception) { false }
 
     private fun createStore(): java.security.KeyStore {
-        if (Security.getProvider("BC") == null) Security.addProvider(BouncyCastleProvider())
         val keyPair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
         val now = System.currentTimeMillis()
         val subject = X500Name("CN=${currentIp ?: "localhost"}, O=LAN Hub")
@@ -232,7 +233,10 @@ private class CertificateStore(private val service: HubService) {
         val names = mutableListOf(GeneralName(GeneralName.iPAddress, "127.0.0.1"), GeneralName(GeneralName.dNSName, "localhost"))
         currentIp?.let { names.add(GeneralName(GeneralName.iPAddress, it)) }
         builder.addExtension(Extension.subjectAlternativeName, false, GeneralNames(names.toTypedArray()))
-        val cert = JcaX509CertificateConverter().setProvider("BC").getCertificate(JcaContentSignerBuilder("SHA256withRSA").setProvider("BC").build(keyPair.private).let { builder.build(it) })
+        // Use Android's default RSA signature provider (AndroidOpenSSL/Conscrypt), never BC.
+        val signingProvider = Signature.getInstance("SHA256withRSA").provider
+        val signer = JcaContentSignerBuilder("SHA256withRSA").setProvider(signingProvider.name).build(keyPair.private)
+        val cert = JcaX509CertificateConverter().getCertificate(builder.build(signer))
         cert.checkValidity(Date())
         cert.verify(keyPair.public)
         val ks = java.security.KeyStore.getInstance("PKCS12").apply { load(null, password) }
@@ -245,7 +249,7 @@ private class CertificateStore(private val service: HubService) {
     }
 }
 
-private class HubHttpServer(context: HubService) : NanoHTTPD(8080) {
+private class HubHttpServer(context: HubService) : NanoHTTPD("0.0.0.0", 8080) {
     private val html = context.assets.open("index.html").bufferedReader().use { it.readText() }
     private val root = File("/sdcard").canonicalFile
     private val lock = Any()

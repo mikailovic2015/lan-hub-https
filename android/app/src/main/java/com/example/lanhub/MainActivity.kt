@@ -48,8 +48,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private lateinit var urlText: TextView
     private lateinit var qr: ImageView
+    private lateinit var qrPlaceholder: TextView
+    private lateinit var browserButton: Button
+    private lateinit var webViewButton: Button
     private lateinit var errorText: TextView
     private lateinit var clockText: TextView
+    private var webViewError: TextView? = null
+    private var webViewRetry: Button? = null
+    private var activeWebView: WebView? = null
+    private var webViewLoadFailed = false
+    private var webViewRetryRequested = false
     private val clockHandler = Handler(Looper.getMainLooper())
     private val clockTick = object : Runnable {
         override fun run() {
@@ -105,9 +113,11 @@ class MainActivity : AppCompatActivity() {
         row1.addView(button("Остановить") { stopHub() }, weightedButtonParams())
         row1.addView(button("Копировать") { copyUrl() }, weightedButtonParams())
         val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row2.addView(button("Браузер") { openBrowser() }, weightedButtonParams())
-        row2.addView(button("WebView") { openWebView() }, weightedButtonParams())
-        row2.addView(button("Доступ к /sdcard") { requestStorageAccess() }, weightedButtonParams())
+        browserButton = button("Браузер") { openBrowser() }
+        webViewButton = button("WebView") { openWebView() }
+        row2.addView(browserButton, weightedButtonParams())
+        row2.addView(webViewButton, weightedButtonParams())
+        row2.addView(button("Память") { requestStorageAccess() }, weightedButtonParams())
         controls.addView(row1)
         controls.addView(row2)
         left.addView(controls)
@@ -126,6 +136,11 @@ class MainActivity : AppCompatActivity() {
         }
         qr = ImageView(this).apply { contentDescription = "QR ссылка LAN Hub"; scaleType = ImageView.ScaleType.FIT_CENTER }
         qrFrame.addView(qr, FrameLayout.LayoutParams(dp(250), dp(250), Gravity.CENTER))
+        qrPlaceholder = TextView(this).apply {
+            text = "Сервер не запущен"; textSize = 19f; gravity = Gravity.CENTER
+            setTextColor(Color.rgb(35, 52, 64)); visibility = View.VISIBLE
+        }
+        qrFrame.addView(qrPlaceholder, FrameLayout.LayoutParams(dp(250), dp(250), Gravity.CENTER))
         right.addView(qrFrame)
         right.addView(TextView(this).apply {
             text = "Наведите камеру другого устройства, чтобы открыть чат"; textSize = 16f; gravity = Gravity.CENTER
@@ -141,7 +156,6 @@ class MainActivity : AppCompatActivity() {
 
         val initialUrl = "https://${localIpv4() ?: "127.0.0.1"}:8080"
         urlText.text = initialUrl
-        renderQr(initialUrl)
         renderStatus(HubStatus.flow.value)
     }
 
@@ -155,9 +169,34 @@ class MainActivity : AppCompatActivity() {
         }
         status.text = caption
         status.setTextColor(color)
-        if (value.url.isNotBlank()) { urlText.text = value.url; renderQr(value.url) }
+        val running = value.state == State.RUNNING && value.url.isNotBlank()
+        browserButton.isEnabled = running
+        browserButton.alpha = if (running) 1f else .45f
+        webViewButton.isEnabled = running
+        webViewButton.alpha = if (running) 1f else .45f
+        if (running) {
+            urlText.text = value.url
+            renderQr(value.url)
+            qr.visibility = View.VISIBLE
+            qrPlaceholder.visibility = View.GONE
+            if (webViewRetryRequested) {
+                webViewRetryRequested = false
+                webViewLoadFailed = false
+                activeWebView?.loadUrl(value.url)
+            }
+        } else {
+            qr.visibility = View.GONE
+            qrPlaceholder.visibility = View.VISIBLE
+        }
         errorText.text = value.lastError
         errorText.visibility = if (value.state == State.ERROR && value.lastError.isNotBlank()) View.VISIBLE else View.GONE
+        if (value.state == State.ERROR || value.state == State.STOPPED) {
+            webViewLoadFailed = true
+            val message = value.lastError.ifBlank { "Сервис остановлен. Запустите сервер и повторите." }
+            webViewError?.text = message
+            webViewError?.visibility = View.VISIBLE
+            webViewRetry?.visibility = View.VISIBLE
+        }
     }
 
     private fun startHub() = ContextCompat.startForegroundService(this, Intent(this, HubService::class.java).setAction("com.example.lanhub.START"))
@@ -174,23 +213,68 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun openWebView() {
+        if (HubStatus.flow.value.state != State.RUNNING) return
         val web = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             webChromeClient = WebChromeClient()
             webViewClient = object : WebViewClient() {
+                override fun onReceivedError(view: WebView?, request: android.webkit.WebResourceRequest?, error: android.webkit.WebResourceError?) {
+                    if (request?.isForMainFrame == true) showWebViewError(error?.description?.toString())
+                }
+                @Suppress("DEPRECATION")
+                override fun onReceivedError(view: WebView?, errorCode: Int, description: String?, failingUrl: String?) {
+                    showWebViewError(description)
+                }
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    if (HubStatus.flow.value.state == State.RUNNING && !webViewLoadFailed) {
+                        webViewError?.visibility = View.GONE
+                        webViewRetry?.visibility = View.GONE
+                    }
+                }
                 override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: android.net.http.SslError?) {
                     val allowedHost = localIpv4() ?: "127.0.0.1"
-                    if (error?.url?.let { Uri.parse(it).host == allowedHost } == true) handler?.proceed() else handler?.cancel()
+                    if (error?.url?.let { Uri.parse(it).host == allowedHost } == true) handler?.proceed() else {
+                        handler?.cancel()
+                        showWebViewError("Ошибка TLS: ${error?.primaryError ?: "неизвестная ошибка"}")
+                    }
                 }
             }
             loadUrl(urlText.text.toString())
         }
+        activeWebView = web
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(8)) }
+        webViewError = TextView(this).apply {
+            textSize = 15f; setTextColor(Color.rgb(255, 137, 137)); visibility = View.GONE
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        webViewRetry = button("Повторить") {
+            webViewLoadFailed = false
+            if (HubStatus.flow.value.state != State.RUNNING) {
+                webViewRetryRequested = true
+                startHub()
+            } else {
+                webViewError?.visibility = View.GONE
+                webViewRetry?.visibility = View.GONE
+                activeWebView?.reload()
+            }
+        }.apply { visibility = View.GONE }
+        panel.addView(webViewError)
+        panel.addView(webViewRetry)
+        panel.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         val dialog = AlertDialog.Builder(this).setTitle("LAN Hub · WebView")
-            .setView(web).setPositiveButton("Закрыть", null).create()
-        dialog.setOnDismissListener { web.destroy() }
+            .setView(panel).setPositiveButton("Закрыть", null).create()
+        dialog.setOnDismissListener { web.destroy(); activeWebView = null; webViewError = null; webViewRetry = null }
         dialog.show()
         dialog.window?.setLayout((resources.displayMetrics.widthPixels * .78f).toInt(), (resources.displayMetrics.heightPixels * .78f).toInt())
+    }
+
+    private fun showWebViewError(details: String?) {
+        webViewLoadFailed = true
+        val serviceMessage = HubStatus.flow.value.lastError
+        webViewError?.text = serviceMessage.ifBlank { details ?: "Не удалось загрузить страницу сервера." }
+        webViewError?.visibility = View.VISIBLE
+        webViewRetry?.visibility = View.VISIBLE
     }
 
     private fun requestStorageAccess() {
