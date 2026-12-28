@@ -170,7 +170,9 @@ HTML_PAGE = r"""<!doctype html>
   .videos .muted { margin-bottom:7px; }
   video.rtc { display:block; width:100%; aspect-ratio:16/9; object-fit:cover; background:#05080d; border:1px solid var(--line); border-radius:12px; }
   #tab-call .card { gap:17px; }
-  #tab-call .row { padding:12px; border:1px solid var(--line); border-radius:15px; background:#0b131d; }
+  #tab-call .row { min-width:0; padding:12px; border:1px solid var(--line); border-radius:15px; background:#0b131d; }
+  #tab-call .row > * { min-width:0; }
+  #tab-call .row > button { flex:1 1 150px; white-space:normal; overflow-wrap:normal; }
   #room-inp { width:150px; }
   .muted { color:var(--muted); font-size:12px; }
   .hidden { display:none!important; }
@@ -446,9 +448,11 @@ if ($("msg-form")) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ author: ((senderEl && senderEl.value) || "Гость").trim().slice(0, 24), text })
       });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const result = await response.json();
-      if (result.ok !== true) throw new Error("Сервер не принял сообщение");
+      const responseText = await response.text();
+      let result = {};
+      try { result = responseText ? JSON.parse(responseText) : {}; } catch {}
+      if (!response.ok) throw new Error(result.error || responseText || `HTTP ${response.status}`);
+      if (result.ok !== true) throw new Error(result.error || "Сервер не принял сообщение");
       input.value = "";
       lastMsgSig = "";
       await pollState();
@@ -487,19 +491,43 @@ for (const [inputId, kind] of [["photo-input", "image"], ["video-input", "video"
 }
 
 let mediaRec = null, voiceChunks = [], voiceStream = null, recStartedAt = 0;
+async function requestMediaWithAudioFallback(constraints, label) {
+  const first = { ...constraints, audio: constraints.audio ? true : constraints.audio };
+  try { return await navigator.mediaDevices.getUserMedia(first); }
+  catch (err) {
+    if (err && err.name === "NotReadableError" && constraints.audio) {
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        console.warn(`${label}: audio source unavailable; inputs:`, devices.filter((d) => d.kind === "audioinput").map((d) => ({ deviceId: d.deviceId, label: d.label })));
+      } catch (deviceError) { console.warn(`${label}: could not enumerate audio inputs`, deviceError); }
+      return navigator.mediaDevices.getUserMedia({ ...constraints, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    }
+    throw err;
+  }
+}
+function stopVoiceTracks() {
+  if (voiceStream) { voiceStream.getTracks().forEach((track) => track.stop()); voiceStream = null; }
+}
+async function stopVoiceBeforeCall() {
+  if (!mediaRec || mediaRec.state !== "recording") { stopVoiceTracks(); return; }
+  const stopped = new Promise((resolve) => mediaRec.addEventListener("stop", resolve, { once: true }));
+  mediaRec.stop();
+  await stopped;
+}
 if ($("btn-voice-rec")) {
   $("btn-voice-rec").addEventListener("click", async () => {
     if (mediaRec && mediaRec.state === "recording") { mediaRec.stop(); return; }
     if ($("chat-status")) $("chat-status").textContent = "Запрашиваю микрофон...";
     try {
-      voiceStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      const sharedAudioTrack = localStream && localStream.getAudioTracks().find((track) => track.readyState === "live");
+      voiceStream = sharedAudioTrack ? new MediaStream([sharedAudioTrack.clone()]) : await requestMediaWithAudioFallback({ audio: true }, "Voice recording");
       const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : (MediaRecorder.isTypeSupported("audio/mp4") ? "audio/mp4" : "");
       mediaRec = mime ? new MediaRecorder(voiceStream, { mimeType: mime }) : new MediaRecorder(voiceStream);
       voiceChunks = [];
       recStartedAt = Date.now();
       mediaRec.ondataavailable = (e) => { if (e.data && e.data.size > 0) voiceChunks.push(e.data); };
       mediaRec.onstop = async () => {
-        if (voiceStream) { voiceStream.getTracks().forEach((t) => t.stop()); voiceStream = null; }
+        stopVoiceTracks();
         $("btn-voice-rec").classList.remove("rec");
         $("btn-voice-rec").textContent = "🎙";
         const sec = Math.max(1, Math.round((Date.now() - recStartedAt) / 1000));
@@ -522,6 +550,7 @@ if ($("btn-voice-rec")) {
       $("btn-voice-rec").textContent = "⏹";
       if ($("chat-status")) $("chat-status").textContent = "Идёт запись... Нажмите стоп для отправки.";
     } catch (err) {
+      stopVoiceTracks();
       if ($("chat-status")) $("chat-status").textContent = `Запись: ${err.name || ""} ${err.message || err}`;
     }
   });
@@ -605,10 +634,9 @@ async function startCall(mode) {
   if (pc) { pc.close(); pc = null; }
   if (localStream) { localStream.getTracks().forEach((t) => t.stop()); localStream = null; }
   try {
-    const constraints = mode === "video"
-      ? { video: { facingMode: "user" }, audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }
-      : { video: false, audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
-    localStream = await navigator.mediaDevices.getUserMedia(constraints);
+    await stopVoiceBeforeCall();
+    const constraints = mode === "video" ? { video: { facingMode: "user" }, audio: true } : { video: false, audio: true };
+    localStream = await requestMediaWithAudioFallback(constraints, "WebRTC call");
     if (mode === "video" && $("local-vid")) { $("local-vid").srcObject = localStream; $("local-vid").play().catch(() => {}); }
     const peer = ensurePC();
     const offer = await peer.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: mode === "video" });
@@ -616,6 +644,7 @@ async function startCall(mode) {
     await sendSig({ sdp: peer.localDescription, callMode: mode });
     if ($("rtc-state")) $("rtc-state").textContent = mode === "video" ? "video offering..." : "audio offering...";
   } catch (err) {
+    if (localStream) { localStream.getTracks().forEach((track) => track.stop()); localStream = null; }
     if ($("rtc-err")) $("rtc-err").textContent = `Медиа: ${err.name || ""} ${err.message || err}`;
   }
 }
@@ -655,12 +684,12 @@ async function pollSignals() {
         applyCallModeUI(p.callMode);
         if (!localStream) {
           try {
-            const constraints = p.callMode === "video"
-              ? { video: { facingMode: "user" }, audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }
-              : { video: false, audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
-            localStream = await navigator.mediaDevices.getUserMedia(constraints);
+            await stopVoiceBeforeCall();
+            const constraints = p.callMode === "video" ? { video: { facingMode: "user" }, audio: true } : { video: false, audio: true };
+            localStream = await requestMediaWithAudioFallback(constraints, "Incoming WebRTC call");
             if (p.callMode === "video" && $("local-vid")) { $("local-vid").srcObject = localStream; $("local-vid").play().catch(() => {}); }
           } catch (err) {
+            if (localStream) { localStream.getTracks().forEach((track) => track.stop()); localStream = null; }
             if ($("rtc-err")) $("rtc-err").textContent = `Входящий медиа-запрос: ${err.name || ""} ${err.message || err}`;
           }
         }

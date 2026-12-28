@@ -433,12 +433,11 @@ private class HubHttpServer(context: HubService) : NanoHTTPD("0.0.0.0", 8080) {
 
     private fun jsonBody(session: IHTTPSession): JSONObject {
         val parsed = parse(session)
-        val path = parsed["postData"] ?: return JSONObject()
-        val body = File(path)
-        return try {
-            val raw = body.readText(Charsets.UTF_8).trim()
-            if (raw.isEmpty()) JSONObject() else JSONObject(raw)
-        } finally { body.delete() }
+        // NanoHTTPD puts non-multipart request bodies directly in "postData";
+        // multipart fields are temporary file paths and are handled by parse().
+        val raw = parsed["postData"]?.trim().orEmpty()
+        if (raw.isEmpty()) return JSONObject()
+        return JSONObject(raw)
     }
     private fun resolve(rel: String): File? = try {
         val clean = rel.trimStart('/').replace('\\', '/')
