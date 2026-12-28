@@ -1,88 +1,144 @@
 package com.example.lanhub
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.webkit.SslErrorHandler
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import com.google.android.material.card.MaterialCardView
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.MultiFormatWriter
 import kotlinx.coroutines.launch
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private lateinit var urlText: TextView
     private lateinit var qr: ImageView
     private lateinit var errorText: TextView
+    private lateinit var clockText: TextView
+    private val clockHandler = Handler(Looper.getMainLooper())
+    private val clockTick = object : Runnable {
+        override fun run() {
+            if (::clockText.isInitialized) clockText.text = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+            clockHandler.postDelayed(this, 30_000)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        window.statusBarColor = Color.rgb(8, 15, 24)
+        window.navigationBarColor = Color.rgb(8, 15, 24)
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 10)
         }
         buildUi()
-        lifecycleScope.launch {
-            HubStatus.flow.collect { renderStatus(it) }
-        }
+        clockTick.run()
+        lifecycleScope.launch { HubStatus.flow.collect { renderStatus(it) } }
     }
 
     private fun buildUi() {
-        val root = LinearLayout(this).apply {
+        val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(34), dp(24), dp(34), dp(22))
-            setBackgroundColor(0xFF0A121B.toInt())
+            setPadding(dp(30), dp(14), dp(30), dp(24))
+            setBackgroundColor(Color.rgb(8, 15, 24))
         }
-        val title = TextView(this).apply { text = "LAN Hub"; textSize = 34f; setTextColor(0xFFF1F7FC.toInt()) }
-        root.addView(title)
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        status = TextView(this).apply { textSize = 21f; setTextColor(0xFFFFD06B.toInt()); text = "Состояние: STOPPED" }
-        urlText = TextView(this).apply { textSize = 25f; setTextColor(0xFF7DE6CE.toInt()); text = "https://…:8080"; setTextIsSelectable(true) }
-        errorText = TextView(this).apply { textSize = 16f; setTextColor(0xFFFF9B9B.toInt()); tag = "hub-error" }
+        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; orientation = LinearLayout.HORIZONTAL }
+        header.addView(TextView(this).apply {
+            text = "LAN Hub"; textSize = 30f; setTextColor(Color.rgb(239, 247, 252)); typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        clockText = TextView(this).apply { textSize = 19f; setTextColor(Color.rgb(146, 166, 184)); gravity = Gravity.CENTER_VERTICAL }
+        header.addView(clockText)
+        page.addView(header)
+
+        val cards = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.TOP }
+        val leftCard = card()
+        val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(22), dp(24), dp(22)) }
+        left.addView(label("СЕРВЕР", 13f, Color.rgb(133, 159, 178)))
+        status = TextView(this).apply { text = "● Остановлен"; textSize = 21f; setTextColor(Color.rgb(255, 196, 94)); setPadding(0, dp(7), 0, dp(5)) }
         left.addView(status)
-        left.addView(urlText, LinearLayout.LayoutParams.MATCH_PARENT, dp(52))
+        urlText = TextView(this).apply {
+            text = "https://…:8080"; textSize = 28f; setTextColor(Color.rgb(100, 226, 197)); setTextIsSelectable(true)
+            setPadding(0, dp(5), 0, dp(14)); typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        }
+        left.addView(urlText)
+        errorText = TextView(this).apply { textSize = 15f; setTextColor(Color.rgb(255, 137, 137)); visibility = View.GONE; setPadding(0, 0, 0, dp(10)) }
         left.addView(errorText)
-        val actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        actionRow.addView(button("Запустить сервер") { startHub() })
-        actionRow.addView(button("Остановить") { stopHub() })
-        actionRow.addView(button("Копировать") { copyUrl() })
-        actionRow.addView(button("Открыть в браузере") { openBrowser() })
-        left.addView(actionRow)
-        left.addView(button("Дать доступ к /sdcard") { requestStorageAccess() })
+
+        val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row1.addView(button("Запустить") { startHub() }, weightedButtonParams())
+        row1.addView(button("Остановить") { stopHub() }, weightedButtonParams())
+        row1.addView(button("Копировать") { copyUrl() }, weightedButtonParams())
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row2.addView(button("Браузер") { openBrowser() }, weightedButtonParams())
+        row2.addView(button("WebView") { openWebView() }, weightedButtonParams())
+        row2.addView(button("Доступ к /sdcard") { requestStorageAccess() }, weightedButtonParams())
+        controls.addView(row1)
+        controls.addView(row2)
+        left.addView(controls)
         left.addView(TextView(this).apply {
-            text = "Локальная сеть: устройства должны быть в одной Wi-Fi сети. Внешний доступ: настройте проброс порта или VPN. APK запускает сервер через установленный Termux; Python и файлы остаются в Termux."
-            textSize = 17f; setTextColor(0xFFB7C5D2.toInt()); setPadding(0, dp(12), dp(20), 0)
+            text = "Подключите устройства к одной локальной сети. Для внешнего доступа используйте VPN или настройте проброс порта."
+            textSize = 16f; setTextColor(Color.rgb(163, 181, 197)); setPadding(0, dp(16), 0, 0); setLineSpacing(dp(3).toFloat(), 1f)
         })
-        val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
-        qr = ImageView(this).apply { contentDescription = "QR ссылка LAN Hub" }
-        right.addView(qr, LinearLayout.LayoutParams(dp(250), dp(250)))
-        right.addView(TextView(this).apply { text = "Откройте ссылку на устройстве в локальной сети"; textSize = 16f; setTextColor(0xFFB7C5D2.toInt()) })
-        row.addView(left, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.5f))
-        row.addView(right, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
-        root.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-        val scroll = ScrollView(this).apply { isFillViewport = true; addView(root) }
+        leftCard.addView(left)
+
+        val rightCard = card()
+        val right = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(24), dp(20), dp(24), dp(20))
+        }
+        val qrFrame = FrameLayout(this).apply {
+            setBackgroundColor(Color.WHITE); setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+        qr = ImageView(this).apply { contentDescription = "QR ссылка LAN Hub"; scaleType = ImageView.ScaleType.FIT_CENTER }
+        qrFrame.addView(qr, FrameLayout.LayoutParams(dp(250), dp(250), Gravity.CENTER))
+        right.addView(qrFrame)
+        right.addView(TextView(this).apply {
+            text = "Наведите камеру другого устройства, чтобы открыть чат"; textSize = 16f; gravity = Gravity.CENTER
+            setTextColor(Color.rgb(163, 181, 197)); setPadding(0, dp(16), 0, 0); maxLines = 2
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        rightCard.addView(right)
+
+        cards.addView(leftCard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.12f).apply { marginEnd = dp(12) })
+        cards.addView(rightCard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.88f))
+        page.addView(cards, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val scroll = ScrollView(this).apply { isFillViewport = true; clipToPadding = false; addView(page) }
         setContentView(scroll)
+
         val initialUrl = "https://${localIpv4() ?: "127.0.0.1"}:8080"
         urlText.text = initialUrl
         renderQr(initialUrl)
@@ -90,72 +146,86 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderStatus(value: HubState) {
-        val textColor = when (value.state) {
-            State.RUNNING -> 0xFF59D7A8.toInt()
-            State.ERROR, State.PARTIAL -> 0xFFFF7777.toInt()
-            State.STARTING -> 0xFFFFD06B.toInt()
-            State.STOPPED -> 0xFF9EADBB.toInt()
+        val (caption, color) = when (value.state) {
+            State.RUNNING -> "● Работает · RUNNING" to Color.rgb(81, 220, 169)
+            State.ERROR -> "● Ошибка · ERROR" to Color.rgb(255, 119, 119)
+            State.PARTIAL -> "● Частично · PARTIAL" to Color.rgb(255, 150, 92)
+            State.STARTING -> "● Запуск · STARTING" to Color.rgb(255, 196, 94)
+            State.STOPPED -> "● Остановлен · STOPPED" to Color.rgb(150, 170, 188)
         }
-        status.text = "Состояние: ${when (value.state) { State.RUNNING -> "RUNNING"; State.STARTING -> "STARTING"; State.STOPPED -> "STOPPED"; State.ERROR -> "ERROR"; State.PARTIAL -> "PARTIAL" }}"
-        status.setTextColor(textColor)
-        if (value.url.isNotBlank()) {
-            urlText.text = value.url
-            renderQr(value.url)
-        }
+        status.text = caption
+        status.setTextColor(color)
+        if (value.url.isNotBlank()) { urlText.text = value.url; renderQr(value.url) }
         errorText.text = value.lastError
+        errorText.visibility = if (value.state == State.ERROR && value.lastError.isNotBlank()) View.VISIBLE else View.GONE
     }
 
-    private fun startHub() {
-        val intent = Intent(this, HubService::class.java).setAction("com.example.lanhub.START")
-        ContextCompat.startForegroundService(this, intent)
-    }
-
-    private fun stopHub() {
-        startService(Intent(this, HubService::class.java).setAction("com.example.lanhub.STOP"))
-    }
-
+    private fun startHub() = ContextCompat.startForegroundService(this, Intent(this, HubService::class.java).setAction("com.example.lanhub.START"))
+    private fun stopHub() { startService(Intent(this, HubService::class.java).setAction("com.example.lanhub.STOP")) }
     private fun copyUrl() {
-        val value = urlText.text.toString()
-        (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("LAN Hub URL", value))
+        (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("LAN Hub URL", urlText.text))
         Toast.makeText(this, "Ссылка скопирована", Toast.LENGTH_SHORT).show()
     }
+    private fun openBrowser() = openUrl(urlText.text.toString())
+    private fun openUrl(value: String) {
+        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(value))) }
+        catch (_: Exception) { Toast.makeText(this, "Не удалось открыть ссылку", Toast.LENGTH_SHORT).show() }
+    }
 
-    private fun openBrowser() {
-        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(urlText.text.toString()))) }
-        catch (_: Exception) { Toast.makeText(this, "Не удалось открыть браузер", Toast.LENGTH_SHORT).show() }
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun openWebView() {
+        val web = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            webChromeClient = WebChromeClient()
+            webViewClient = object : WebViewClient() {
+                override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: android.net.http.SslError?) {
+                    val allowedHost = localIpv4() ?: "127.0.0.1"
+                    if (error?.url?.let { Uri.parse(it).host == allowedHost } == true) handler?.proceed() else handler?.cancel()
+                }
+            }
+            loadUrl(urlText.text.toString())
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("LAN Hub · WebView")
+            .setView(web).setPositiveButton("Закрыть", null).create()
+        dialog.setOnDismissListener { web.destroy() }
+        dialog.show()
+        dialog.window?.setLayout((resources.displayMetrics.widthPixels * .78f).toInt(), (resources.displayMetrics.heightPixels * .78f).toInt())
     }
 
     private fun requestStorageAccess() {
-        Toast.makeText(this, "Дайте Termux доступ к общему хранилищу командой termux-setup-storage", Toast.LENGTH_LONG).show()
         if (Build.VERSION.SDK_INT >= 30 && !EnvironmentAccess.allowed(this)) {
             try { startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))) }
             catch (_: Exception) { startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
-        }
+        } else Toast.makeText(this, "Доступ к общему хранилищу уже разрешён", Toast.LENGTH_SHORT).show()
     }
-
     private fun renderQr(value: String) {
         try {
-            val matrix = MultiFormatWriter().encode(value, BarcodeFormat.QR_CODE, 256, 256)
+            val matrix = MultiFormatWriter().encode(value, BarcodeFormat.QR_CODE, 280, 280)
             val bitmap = Bitmap.createBitmap(matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
-            for (y in 0 until matrix.height) for (x in 0 until matrix.width) bitmap.setPixel(x, y, if (matrix[x, y]) 0xFF10202C.toInt() else 0xFFE8F2F7.toInt())
+            for (y in 0 until matrix.height) for (x in 0 until matrix.width) bitmap.setPixel(x, y, if (matrix[x, y]) Color.rgb(11, 27, 38) else Color.WHITE)
             qr.setImageBitmap(bitmap)
-        } catch (_: Exception) {}
+        } catch (_: Exception) { }
     }
-
-    private fun button(label: String, action: () -> Unit): Button = Button(this).apply {
-        text = label
-        textSize = 17f
-        minHeight = dp(56)
-        setPadding(dp(16), 0, dp(16), 0)
+    private fun card() = MaterialCardView(this).apply {
+        radius = dp(22).toFloat(); cardBackgroundColor = Color.rgb(17, 29, 42); strokeColor = Color.rgb(40, 59, 75); strokeWidth = dp(1)
+        cardElevation = dp(2).toFloat()
+    }
+    private fun button(textValue: String, action: () -> Unit): Button = Button(this).apply {
+        text = textValue; textSize = 15f; minHeight = dp(52); minimumHeight = dp(52); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        isAllCaps = false; setPadding(dp(8), 0, dp(8), 0); setTextColor(Color.rgb(236, 245, 250));
+        setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(36, 58, 73)))
         setOnClickListener { action() }
     }
-
+    private fun weightedButtonParams() = LinearLayout.LayoutParams(0, dp(56), 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) }
+    private fun label(textValue: String, size: Float, color: Int) = TextView(this).apply { text = textValue; textSize = size; setTextColor(color); letterSpacing = .12f }
     private fun localIpv4(): String? = try {
         NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
             .filterIsInstance<Inet4Address>().firstOrNull { !it.isLoopbackAddress && it.isSiteLocalAddress }?.hostAddress
     } catch (_: Exception) { null }
-
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    override fun onDestroy() { clockHandler.removeCallbacks(clockTick); super.onDestroy() }
 }
 
 private object EnvironmentAccess {
