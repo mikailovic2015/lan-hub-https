@@ -150,7 +150,16 @@
 const $ = (id) => document.getElementById(id);
 const senderEl = $("sender");
 if (senderEl) {
-  senderEl.value = localStorage.getItem("lan_sender") || "Планшет";
+  // Give each browser profile a separate default identity; users can still rename it.
+  let defaultSender = localStorage.getItem("lan_sender");
+  if (!defaultSender || defaultSender === "Планшет") {
+    const suffix = (window.crypto && crypto.randomUUID)
+      ? crypto.randomUUID().slice(0, 6).toUpperCase()
+      : Math.random().toString(36).slice(2, 8).toUpperCase();
+    defaultSender = `Гость-${suffix}`;
+    localStorage.setItem("lan_sender", defaultSender);
+  }
+  senderEl.value = defaultSender;
   senderEl.addEventListener("input", () => localStorage.setItem("lan_sender", senderEl.value.trim() || "Гость"));
 }
 if ($("host-chip")) $("host-chip").textContent = location.host;

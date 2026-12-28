@@ -58,6 +58,7 @@ class MainActivity : AppCompatActivity() {
     private var activeWebView: WebView? = null
     private var webViewLoadFailed = false
     private var webViewRetryRequested = false
+    private var hubOpenedAutomatically = false
     private val clockHandler = Handler(Looper.getMainLooper())
     private val clockTick = object : Runnable {
         override fun run() {
@@ -77,6 +78,8 @@ class MainActivity : AppCompatActivity() {
         buildUi()
         clockTick.run()
         lifecycleScope.launch { HubStatus.flow.collect { renderStatus(it) } }
+        // The app itself opens the Hub UI. The LAN URL is only for other devices.
+        startHub()
     }
 
     private fun buildUi() {
@@ -179,6 +182,10 @@ class MainActivity : AppCompatActivity() {
             renderQr(value.url)
             qr.visibility = View.VISIBLE
             qrPlaceholder.visibility = View.GONE
+            if (!hubOpenedAutomatically) {
+                hubOpenedAutomatically = true
+                openWebView()
+            }
             if (webViewRetryRequested) {
                 webViewRetryRequested = false
                 webViewLoadFailed = false
@@ -262,11 +269,11 @@ class MainActivity : AppCompatActivity() {
         panel.addView(webViewError)
         panel.addView(webViewRetry)
         panel.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        val dialog = AlertDialog.Builder(this).setTitle("LAN Hub · WebView")
+        val dialog = AlertDialog.Builder(this).setTitle("LAN Hub")
             .setView(panel).setPositiveButton("Закрыть", null).create()
         dialog.setOnDismissListener { web.destroy(); activeWebView = null; webViewError = null; webViewRetry = null }
         dialog.show()
-        dialog.window?.setLayout((resources.displayMetrics.widthPixels * .78f).toInt(), (resources.displayMetrics.heightPixels * .78f).toInt())
+        dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     }
 
     private fun showWebViewError(details: String?) {

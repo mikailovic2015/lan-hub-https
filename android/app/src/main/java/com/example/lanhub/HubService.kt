@@ -299,7 +299,7 @@ private class HubHttpServer(context: HubService) : NanoHTTPD("0.0.0.0", 8080) {
     }
 
     private data class DeviceResult(val id: String, val fresh: Boolean, val events: JSONArray, val setCookie: Boolean)
-    private fun registerDevice(session: IHTTPSession): DeviceResult {
+    private fun registerDevice(session: IHTTPSession): DeviceResult = synchronized(lock) {
         var id = session.headers["cookie"]?.split(';')?.map { it.trim() }?.firstNotNullOfOrNull { item -> if (item.startsWith("device_id=")) item.substringAfter('=') else null }
         if (id.isNullOrBlank()) id = session.headers["x-device-id"] ?: session.parameters["device_id"]?.firstOrNull()
         id = id?.take(128)?.takeIf { it.matches(Regex("[A-Za-z0-9._-]+")) }
@@ -322,7 +322,7 @@ private class HubHttpServer(context: HubService) : NanoHTTPD("0.0.0.0", 8080) {
             events.put(JSONObject().put("id", "sys-${UUID.randomUUID()}").put("type", "system")
                 .put("text", "Новое устройство подключено").put("ts", System.currentTimeMillis()))
         }
-        return DeviceResult(id!!, fresh, events, setCookie)
+        DeviceResult(id!!, fresh, events, setCookie)
     }
 
     private fun postMessage(session: IHTTPSession): Response {
